@@ -125,75 +125,86 @@ describe('GPT pre-auction module', () => {
       expect(adUnit.ortb2Imp.ext.data.adserver).to.be.undefined;
     });
 
-    it('should add adServer object to context if matching slot is found', () => {
+    it('does not read a GPT slot when the ad unit has no adp slot', () => {
       window.googletag.pubads().setSlots(testSlots);
       const adUnit = { code: 'slotCode2', ortb2Imp: { ext: { data: {} } } };
       appendGptSlots([adUnit]);
-      expect(adUnit.ortb2Imp.ext.data.adserver).to.be.an('object');
-      expect(adUnit.ortb2Imp.ext.data.adserver).to.deep.equal({ name: 'gam', adslot: 'slotCode2' });
+      expect(adUnit.ortb2Imp.ext.data.adserver).to.be.undefined;
+      expect(appendGptSlots([adUnit])).to.eql({});
+    });
+  });
+
+  describe('adpushup slot path', () => {
+    afterEach(() => {
+      delete window.adpTags;
+      delete window.adpushup;
     });
 
-    it('should add adServer object to context if matching slot is found (in case of twin ad unit)', () => {
-      window.googletag.pubads().setSlots(testSlots);
-      const adUnit1 = { code: 'slotCode2', ortb2Imp: { ext: { data: {} } } };
-      const adUnit2 = { code: 'slotCode2', ortb2Imp: { ext: { data: {} } } };
-      appendGptSlots([adUnit1, adUnit2]);
-      expect(adUnit1.ortb2Imp.ext.data.adserver).to.be.an('object');
-      expect(adUnit1.ortb2Imp.ext.data.adserver).to.deep.equal({ name: 'gam', adslot: 'slotCode2' });
-
-      expect(adUnit2.ortb2Imp.ext.data.adserver).to.be.an('object');
-      expect(adUnit2.ortb2Imp.ext.data.adserver).to.deep.equal({ name: 'gam', adslot: 'slotCode2' });
-    });
-
-    it('will trim child id if mcmEnabled is set to true', () => {
-      config.setConfig({ gptPreAuction: { enabled: true, mcmEnabled: true } });
-      window.googletag.pubads().setSlots([
-        makeSlot({ code: '/12345,21212/slotCode1', divId: 'div1' }),
-        makeSlot({ code: '/12345,21212/slotCode2', divId: 'div2' }),
-        makeSlot({ code: '/12345,21212/slotCode3', divId: 'div3' })
-      ]);
-      const adUnit = { code: '/12345,21212/slotCode2', ortb2Imp: { ext: { data: {} } } };
-      appendGptSlots([adUnit]);
-      expect(adUnit.ortb2Imp.ext.data.adserver).to.be.an('object');
-      expect(adUnit.ortb2Imp.ext.data.adserver).to.deep.equal({ name: 'gam', adslot: '/12345/slotCode2' });
-    });
-
-    it('returns full ad unit path even if mcmEnabled is true', () => {
-      config.setConfig({ gptPreAuction: { enabled: true, mcmEnabled: true } });
-      window.googletag.pubads().setSlots([
-        makeSlot({ code: '/12345,21212/slot', divId: 'div1' }),
-      ]);
-      const adUnit = { code: '/12345,21212/slot' };
-      expect(appendGptSlots([adUnit])).to.eql({
-        '/12345,21212/slot': '/12345,21212/slot'
-      });
-    });
-
-    it('will not trim child id if mcmEnabled is not set to true', () => {
-      window.googletag.pubads().setSlots([
-        makeSlot({ code: '/12345,21212/slotCode1', divId: 'div1' }),
-        makeSlot({ code: '/12345,21212/slotCode2', divId: 'div2' }),
-        makeSlot({ code: '/12345,21212/slotCode3', divId: 'div3' })
-      ]);
-      const adUnit = { code: '/12345,21212/slotCode2', ortb2Imp: { ext: { data: {} } } };
-      appendGptSlots([adUnit]);
-      expect(adUnit.ortb2Imp.ext.data.adserver).to.be.an('object');
-      expect(adUnit.ortb2Imp.ext.data.adserver).to.deep.equal({ name: 'gam', adslot: '/12345,21212/slotCode2' });
-    });
-
-    it('should use the customGptSlotMatching function if one is given', () => {
-      config.setConfig({
-        customGptSlotMatching: slot => {
-          return (adUnitCode) => adUnitCode.toUpperCase() === slot.getAdUnitPath().toUpperCase();
+    it('uses the site network when the slot network is missing and does not emit undefined', () => {
+      window.adpushup = {
+        config: {
+          activeDFPNetwork: '12345',
+          mcm: { isMcmEnabled: true, childPublisherId: '999' }
         }
-      });
-
-      window.googletag.pubads().setSlots(testSlots);
-      const adUnit = { code: 'SlOtCoDe1', ortb2Imp: { ext: { data: {} } } };
+      };
+      window.adpTags = {
+        adpSlots: {
+          slot1: { getDfpAdunitCode: () => 'unit' }
+        }
+      };
+      const adUnit = { code: 'slot1', ortb2Imp: { ext: { data: {} } } };
       appendGptSlots([adUnit]);
-      expect(adUnit.ortb2Imp.ext.data.adserver).to.be.an('object');
-      expect(adUnit.ortb2Imp.ext.data.adserver).to.deep.equal({ name: 'gam', adslot: 'slotCode1' });
-      config.resetConfig();
+      expect(adUnit.ortb2Imp.ext.data.adserver.adslot).to.equal('/12345,999/unit');
+    });
+
+    it('does not build a path when the network and ad unit code are missing', () => {
+      window.adpushup = { config: { mcm: { isMcmEnabled: true, childPublisherId: '999' } } };
+      window.adpTags = {
+        adpSlots: {
+          slot1: { getActiveDfpNetwork: () => undefined, getDfpAdunitCode: () => undefined }
+        }
+      };
+      const adUnit = { code: 'slot1', ortb2Imp: { ext: { data: {} } } };
+      appendGptSlots([adUnit]);
+      expect(adUnit.ortb2Imp.ext.data.adserver).to.be.undefined;
+    });
+
+    it('does not use a GPT slot when the ad unit has no adp path', () => {
+      window.adpTags = {
+        adpSlots: {
+          other: { getActiveDfpNetwork: () => '1', getDfpAdunitCode: () => 'other' }
+        }
+      };
+      window.googletag.pubads().setSlots(testSlots);
+      const adUnit = { code: 'slotCode2', ortb2Imp: { ext: { data: {} } } };
+      appendGptSlots([adUnit]);
+      expect(adUnit.ortb2Imp.ext.data.adserver).to.be.undefined;
+    });
+
+    it('uses the container id as the twin suffix when the same ad id is on two slots', () => {
+      config.setConfig({ gptPreAuction: { enabled: true, useDefaultPreAuction: true } });
+      const slotFields = {
+        getActiveDfpNetwork: () => '12345',
+        getDfpAdunitCode: () => 'unit',
+        optionalParam: { adId: 'placement-fixed' }
+      };
+      window.adpTags = {
+        adpSlots: {
+          '00000001-aaaa': { ...slotFields, containerId: '00000001-aaaa' },
+          '00000001-bbbb': { ...slotFields, containerId: '00000001-bbbb' }
+        }
+      };
+      const auction = () => {
+        const first = { code: '00000001-aaaa' };
+        const second = { code: '00000001-bbbb' };
+        makeBidRequestsHook(() => {}, [first, second]);
+        return [first.ortb2Imp.ext.gpid, second.ortb2Imp.ext.gpid];
+      };
+      expect(auction()).to.deep.equal([
+        '/12345/unit#00000001-aaaa',
+        '/12345/unit#00000001-bbbb'
+      ]);
+      expect(auction()).to.deep.equal(auction());
     });
   });
 
@@ -283,28 +294,16 @@ describe('GPT pre-auction module', () => {
         code: 'slotCode3',
         ortb2Imp: {
           ext: {
-            // slotname found, so uses code + slotname (which is same)
-            data: {
-              adserver: {
-                name: 'gam',
-                adslot: 'slotCode3'
-              }
-            },
-            gpid: 'slotCode3-slotCode3'
+            data: {},
+            gpid: 'slotCode3-3'
           }
         }
       }, {
         code: 'div4',
         ortb2Imp: {
           ext: {
-            // slotname found, so uses code + slotname
-            data: {
-              adserver: {
-                name: 'gam',
-                adslot: 'slotCode4'
-              }
-            },
-            gpid: 'div4-slotCode4'
+            data: {},
+            gpid: 'div4-4'
           }
         }
       }];
@@ -328,7 +327,7 @@ describe('GPT pre-auction module', () => {
       ]);
       const adUnit = { code: '/12345,21212/slot' };
       makeBidRequestsHook(sinon.stub(), [adUnit]);
-      sinon.assert.calledWith(customPreAuction, adUnit, '/12345/slot', adUnit.code);
+      sinon.assert.calledWith(customPreAuction, adUnit, undefined, undefined);
     });
 
     it('should not choke if gpt is not available', () => {
@@ -389,26 +388,14 @@ describe('GPT pre-auction module', () => {
         code: 'slotCode3',
         ortb2Imp: {
           ext: {
-            data: {
-              adserver: {
-                name: 'gam',
-                adslot: 'slotCode3'
-              }
-            },
-            gpid: 'slotCode3'
+            data: {}
           }
         }
       }, {
         code: 'div4',
         ortb2Imp: {
           ext: {
-            data: {
-              adserver: {
-                name: 'gam',
-                adslot: 'slotCode4'
-              }
-            },
-            gpid: 'slotCode4#div4'
+            data: {}
           }
         }
       }];
@@ -425,7 +412,7 @@ describe('GPT pre-auction module', () => {
       ]);
       const adUnit = { code: '/12345,21212/slot' };
       makeBidRequestsHook(sinon.stub(), [adUnit]);
-      expect(adUnit.ortb2Imp.ext.gpid).to.eql('/12345/slot');
+      expect(adUnit.ortb2Imp.ext.gpid).to.equal(undefined);
     });
   });
 
