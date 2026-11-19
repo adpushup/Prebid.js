@@ -127,7 +127,8 @@ function formatWiseBuildRequests(bidRequests, bidderRequest, disableVideo) {
   const urlConfig = getUrlConfig(bidRequests);
   const pcrs = getCharset();
   const spaces = getSpaces(bidRequests, urlConfig.ml, disableVideo);
-  // TODO: do the fallbacks make sense here?
+  // page is canonicalUrl, then location. topmostLocation covers a cross-origin iframe where page is empty.
+  // domain is parsed from page, so window.location.host is the matching backup. Do not drop these fallbacks.
   const pageUrl = bidderRequest.refererInfo.page || bidderRequest.refererInfo.topmostLocation;
   const domain = bidderRequest.refererInfo.domain || window.location.host;
   if (urlConfig.t) {
@@ -135,8 +136,8 @@ function formatWiseBuildRequests(bidRequests, bidderRequest, disableVideo) {
     params = {};
   } else {
     url = 'https://' + (urlConfig.sv || DEFAULT_SV) + '/pbjs/1/' + urlConfig.ci + '/' + dfpClientId + '/' + domain + '/' + sec;
-    // TODO: does the fallback make sense here?
-    const referrerUrl = bidderRequest.refererInfo.ref || bidderRequest.refererInfo.topmostLocation;
+    // ref is document.referrer. topmostLocation is the current page, so it must not be sent as fr.
+    const referrerUrl = bidderRequest.refererInfo.ref;
 
     if (storage.hasLocalStorage()) {
       registerViewabilityAllBids(bidRequests);
@@ -438,7 +439,8 @@ function _mapAdUnitPathToElementId(adUnitCode) {
 }
 
 function _getAdSlotHTMLElement(adUnitCode) {
-  // TODO: this should use getAdUnitElement
+  // getAdUnitElement only does getElementById(adUnitCode). This also maps a GPT path to the slot element id.
+  // Replacing it would miss slots whose div id is not the ad unit code.
   return document.getElementById(adUnitCode) ||
     document.getElementById(_mapAdUnitPathToElementId(adUnitCode));
 }
