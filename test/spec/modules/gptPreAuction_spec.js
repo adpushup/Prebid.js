@@ -197,6 +197,80 @@ describe('GPT pre-auction module', () => {
     });
   });
 
+  describe('adpushup slot path', () => {
+    afterEach(() => {
+      delete window.adpTags;
+      delete window.adpushup;
+    });
+
+    it('uses the site network when the slot network is missing and does not emit undefined', () => {
+      window.adpushup = {
+        config: {
+          activeDFPNetwork: '12345',
+          mcm: { isMcmEnabled: true, childPublisherId: '999' }
+        }
+      };
+      window.adpTags = {
+        adpSlots: {
+          slot1: { currentGptSlotData: { dfpAdunitCode: 'unit' } }
+        }
+      };
+      const adUnit = { code: 'slot1', ortb2Imp: { ext: { data: {} } } };
+      appendGptSlots([adUnit]);
+      expect(adUnit.ortb2Imp.ext.data.adserver.adslot).to.equal('/12345,999/unit');
+    });
+
+    it('does not build a path when the network and ad unit code are missing', () => {
+      window.adpushup = { config: { mcm: { isMcmEnabled: true, childPublisherId: '999' } } };
+      window.adpTags = {
+        adpSlots: {
+          slot1: { currentGptSlotData: {} }
+        }
+      };
+      const adUnit = { code: 'slot1', ortb2Imp: { ext: { data: {} } } };
+      appendGptSlots([adUnit]);
+      expect(adUnit.ortb2Imp.ext.data.adserver).to.be.undefined;
+    });
+
+    it('still matches a GPT slot when some other adp slot exists', () => {
+      window.adpTags = {
+        adpSlots: {
+          other: { activeDFPNetwork: '1', currentGptSlotData: { dfpAdunitCode: 'other' } }
+        }
+      };
+      window.googletag.pubads().setSlots(testSlots);
+      const adUnit = { code: 'slotCode2', ortb2Imp: { ext: { data: {} } } };
+      appendGptSlots([adUnit]);
+      expect(adUnit.ortb2Imp.ext.data.adserver).to.deep.equal({ name: 'gam', adslot: 'slotCode2' });
+    });
+
+    it('uses the layout ad id as the twin suffix and keeps it on the next auction', () => {
+      config.setConfig({ gptPreAuction: { enabled: true, useDefaultPreAuction: true } });
+      const slotFields = {
+        activeDFPNetwork: '12345',
+        currentGptSlotData: { dfpAdunitCode: 'unit' },
+        optionalParam: { adId: 'placement-fixed' }
+      };
+      window.adpTags = {
+        adpSlots: {
+          '00000001-aaaa': { ...slotFields },
+          '00000001-bbbb': { ...slotFields }
+        }
+      };
+      const auction = () => {
+        const first = { code: '00000001-aaaa' };
+        const second = { code: '00000001-bbbb' };
+        makeBidRequestsHook(() => {}, [first, second]);
+        return [first.ortb2Imp.ext.gpid, second.ortb2Imp.ext.gpid];
+      };
+      expect(auction()).to.deep.equal([
+        '/12345/unit#placement-fixed',
+        '/12345/unit#placement-fixed'
+      ]);
+      expect(auction()).to.deep.equal(auction());
+    });
+  });
+
   describe('handleSetGptConfig', () => {
     it('should enable the module by default', () => {
       config.setConfig({ gptPreAuction: {} });

@@ -19,6 +19,32 @@ const MODULE_NAME = 'GPT Pre-Auction';
 export let _currentConfig: any = {};
 let hooksAdded = false;
 
+function getAdpSlots(): Record<string, AdpSlot> {
+  const adpTags = window.adpTags || {};
+  return adpTags.adpSlots || {};
+}
+
+const getAdUnitPath = function (code) {
+  const adpSlot = getAdpSlots()[code];
+  if (!adpSlot) return null;
+
+  const adpConfig = window.adpushup?.config || {};
+  const { childPublisherId, isMcmEnabled = false } = adpConfig.mcm || {};
+  const network = adpSlot.activeDFPNetwork || adpConfig.activeDFPNetwork;
+  const adUnitCode = adpSlot.currentGptSlotData?.dfpAdunitCode;
+  if (!network || !adUnitCode) return null;
+
+  const child = isMcmEnabled && childPublisherId &&
+    String(childPublisherId) !== String(network) ? `,${childPublisherId}` : '';
+  return `/${network}${child}/${adUnitCode}`;
+};
+
+const getPlacementSuffix = (adUnit) => {
+  const adpSlot = getAdpSlots()[adUnit.code] || {};
+  const params = adpSlot.optionalParam || {};
+  return params.adId || params.originalId || adpSlot.slotId || adUnit.code;
+};
+
 export function getSegments(fpd, sections, segtax) {
   return getSegmentsFn(fpd, sections, segtax);
 }
@@ -63,33 +89,38 @@ export function getAuctionsIdsFromTargeting(targeting, am = auctionManager) {
     .filter(uniques);
 }
 
-export const appendGptSlots = adUnits => {
-  if (!isGptPubadsDefined()) {
-    return;
-  }
+const assignAdserver = (adUnitMap, adUnitPaths, matchingAdUnitCode, path) => {
+  if (path == null) return;
+  adUnitPaths[matchingAdUnitCode] = path;
+  const adserver = {
+    name: 'gam',
+    adslot: sanitizeSlotPath(path)
+  };
+  adUnitMap[matchingAdUnitCode].forEach((adUnit) => {
+    deepSetValue(adUnit, 'ortb2Imp.ext.data.adserver', Object.assign({}, adUnit.ortb2Imp?.ext?.data?.adserver, adserver));
+  });
+};
 
+export const appendGptSlots = adUnits => {
   const adUnitMap = adUnits.reduce((acc, adUnit) => {
     acc[adUnit.code] = acc[adUnit.code] || [];
     acc[adUnit.code].push(adUnit);
     return acc;
   }, {});
-
   const adUnitPaths = {};
 
-  window.googletag.pubads().getSlots().forEach((slot: googletag.Slot) => {
-    const matchingAdUnitCode = Object.keys(adUnitMap).find(isAdUnitCodeMatchingSlot(slot));
-
-    if (matchingAdUnitCode) {
-      const path = adUnitPaths[matchingAdUnitCode] = slot.getAdUnitPath();
-      const adserver = {
-        name: 'gam',
-        adslot: sanitizeSlotPath(path)
-      };
-      adUnitMap[matchingAdUnitCode].forEach((adUnit) => {
-        deepSetValue(adUnit, 'ortb2Imp.ext.data.adserver', Object.assign({}, adUnit.ortb2Imp?.ext?.data?.adserver, adserver));
-      });
-    }
+  Object.keys(adUnitMap).forEach(code => {
+    assignAdserver(adUnitMap, adUnitPaths, code, getAdUnitPath(code));
   });
+
+  if (isGptPubadsDefined()) {
+    window.googletag.pubads().getSlots().forEach((slot: googletag.Slot) => {
+      const code = Object.keys(adUnitMap).find(isAdUnitCodeMatchingSlot(slot));
+      if (code && !adUnitPaths[code]) {
+        assignAdserver(adUnitMap, adUnitPaths, code, slot.getAdUnitPath());
+      }
+    });
+  }
   return adUnitPaths;
 };
 
@@ -104,24 +135,19 @@ const sanitizeSlotPath = (path) => {
 };
 
 const defaultPreAuction = (adUnit, adServerAdSlot, adUnitPath) => {
-  // confirm that GPT is set up
-  if (!isGptPubadsDefined()) {
-    return;
-  }
+  const targetPath = adUnitPath || adServerAdSlot;
+  if (!targetPath) return;
 
-  // find all GPT slots with this name
-  var gptSlots = window.googletag.pubads().getSlots().filter((slot: googletag.Slot) => slot.getAdUnitPath() === adUnitPath);
+  const adpCount = Object.keys(getAdpSlots())
+    .filter(code => getAdUnitPath(code) === targetPath).length;
+  const gptCount = isGptPubadsDefined()
+    ? window.googletag.pubads().getSlots()
+      .filter((slot: googletag.Slot) => slot.getAdUnitPath() === targetPath).length
+    : 0;
+  const count = Math.max(adpCount, gptCount);
+  if (!count) return;
 
-  if (gptSlots.length === 0) {
-    return; // should never happen
-  }
-
-  if (gptSlots.length === 1) {
-    return adServerAdSlot;
-  }
-
-  // else the adunit code must be div id. append it.
-  return `${adServerAdSlot}#${adUnit.code}`;
+  return count === 1 ? adServerAdSlot : `${adServerAdSlot}#${getPlacementSuffix(adUnit)}`;
 };
 
 export const makeBidRequestsHook = (fn, adUnits, ...args) => {
