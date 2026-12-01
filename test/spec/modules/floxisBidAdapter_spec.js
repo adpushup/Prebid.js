@@ -386,6 +386,7 @@ describe('floxisBidAdapter', function () {
         expect(data.cur).to.deep.equal(['USD']);
       });
     });
+
   });
 
   describe('interpretResponse', function () {
