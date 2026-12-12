@@ -27,7 +27,7 @@ import { outstreamRenderer } from '../libraries/magniteUtils/outstream.js';
 /**
  * @typedef {import('../src/adapters/bidderFactory.js').BidRequest} BidRequest
  */
-
+const FORCE_MULTIFORMAT = true;
 const DEFAULT_INTEGRATION = 'pbjs_lite';
 const DEFAULT_PBS_INTEGRATION = 'pbjs';
 
@@ -310,7 +310,7 @@ export const spec = {
         // if it contains the video param and the Video mediaType, send Video to PBS (not native!)
         (video && mediaTypes.includes(VIDEO)) ||
         // if bidonmultiformat is on, send everything to PBS
-        (bidonmultiformat && (mediaTypes.includes(VIDEO) || mediaTypes.includes(NATIVE)))
+        ((FORCE_MULTIFORMAT || bidonmultiformat) && (mediaTypes.includes(VIDEO) || mediaTypes.includes(NATIVE)))
       );
     });
 
@@ -335,9 +335,11 @@ export const spec = {
           // if it's just banner
           (mediaTypes.length === 1) ||
           // if bidonmultiformat is true
-          bidonmultiformat ||
-          // if there's no video parameter, or there's video parameter but no video mediaType
-          !video || !mediaTypes.includes(VIDEO)
+          FORCE_MULTIFORMAT || bidonmultiformat ||
+          // if bidonmultiformat is false and there's no video parameter
+          (!bidonmultiformat && !video) ||
+          // if there's video parameter, but there's no video mediatype
+          (!bidonmultiformat && video && !mediaTypes.includes(VIDEO))
         )
       );
     });
@@ -1020,7 +1022,7 @@ export function classifiedAsVideo(bidRequest) {
   // Given this legacy implementation, other code depends on params.video being defined
 
   // if it's bidonmultiformat, we don't care of the video object
-  if (isVideo && isBidOnMultiformat) return true;
+  if (isVideo && (FORCE_MULTIFORMAT || isBidOnMultiformat)) return true;
 
   if (isBanner && isMissingVideoParams) {
     isVideo = false;
@@ -1032,7 +1034,8 @@ export function classifiedAsVideo(bidRequest) {
 }
 
 /**
- * Determine bidRequest mediaTypes. All mediaTypes must be correct. If one fails, all the others will fail too.
+ * Determine which media types this bid can send. Each format is validated independently
+ * so an invalid video still allows a valid banner or native.
  * @param bid the bid to test
  * @param log boolean. whether we should log errors/warnings for invalid bids
  * @returns {string|undefined} Returns an array containing one of 'video' or 'banner' or 'native' if resolves to a type.
@@ -1047,21 +1050,16 @@ function bidType(bid, log = false) {
       if (log) {
         logError('Rubicon: mediaTypes.video.context must be outstream or instream');
       }
-      return bidTypes;
-    }
-
-    // we require playerWidth and playerHeight to come from one of params.playerWidth/playerHeight or mediaTypes.video.playerSize or adUnit.sizes
-    if (parseSizes(bid, VIDEO).length < 2) {
+    } else if (parseSizes(bid, VIDEO).length < 2) {
       if (log) {
         logError('Rubicon: could not determine the playerSize of the video');
       }
-      return bidTypes;
+    } else if (hasValidVideoParams(bid)) {
+      if (log) {
+        logMessage('Rubicon: making video request for adUnit', bid.adUnitCode);
+      }
+      bidTypes.push(VIDEO);
     }
-
-    if (log) {
-      logMessage('Rubicon: making video request for adUnit', bid.adUnitCode);
-    }
-    bidTypes.push(VIDEO);
   }
   if (typeof deepAccess(bid, `mediaTypes.${NATIVE}`) !== 'undefined') {
     bidTypes.push(NATIVE);
