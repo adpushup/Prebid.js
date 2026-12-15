@@ -3,12 +3,9 @@ import { auctionManager } from '../src/auctionManager.js';
 import { config } from '../src/config.js';
 import { TARGETING_KEYS } from '../src/constants.js';
 import { getHook } from '../src/hook.js';
-import { find } from '../src/polyfill.js';
 import {
   deepAccess,
   deepSetValue,
-  isAdUnitCodeMatchingSlot,
-  isGptPubadsDefined,
   logInfo,
   logWarn,
   pick,
@@ -18,6 +15,50 @@ import {
 const MODULE_NAME = 'GPT Pre-Auction';
 export let _currentConfig = {};
 let hooksAdded = false;
+
+function getAdpSlots() {
+  const adpTags = window.adpTags || {};
+  return adpTags.adpSlots || {};
+}
+
+function getSlotAdUnitCode(adpSlot) {
+  if (typeof adpSlot.getDfpAdunitCode !== 'function') return undefined;
+  try {
+    return adpSlot.getDfpAdunitCode();
+  } catch {
+    return undefined;
+  }
+}
+
+const getAdUnitPath = function (code) {
+  const adpSlot = getAdpSlots()[code];
+  if (!adpSlot) return null;
+
+  const adpConfig = window.adpushup?.config || {};
+  const { childPublisherId, isMcmEnabled = false } = adpConfig.mcm || {};
+  const network = adpSlot.getActiveDfpNetwork?.() || adpConfig.activeDFPNetwork;
+  const adUnitCode = getSlotAdUnitCode(adpSlot);
+  if (!network || !adUnitCode) return null;
+
+  const child = isMcmEnabled && childPublisherId &&
+    String(childPublisherId) !== String(network) ? `,${childPublisherId}` : '';
+  return `/${network}${child}/${adUnitCode}`;
+};
+
+const getPlacementSuffix = (adUnit) => {
+  const adpSlot = getAdpSlots()[adUnit.code];
+  return adpSlot?.containerId || adUnit.code;
+};
+
+function countAdpPaths() {
+  const counts = {};
+  Object.keys(getAdpSlots()).forEach(code => {
+    const path = getAdUnitPath(code);
+    if (!path) return;
+    counts[path] = (counts[path] || 0) + 1;
+  });
+  return counts;
+}
 
 export function getSegments(fpd, sections, segtax) {
   return getSegmentsFn(fpd, sections, segtax);
@@ -47,9 +88,9 @@ export function getSignalsIntersection(signals) {
       allValues.reduce((commonElements, subArray) => {
         return commonElements.filter(element => subArray.includes(element));
       })
-    ) : []
+    ) : [];
     result[taxonomy] = { values: result[taxonomy] };
-  })
+  });
   return result;
 }
 
@@ -63,37 +104,30 @@ export function getAuctionsIdsFromTargeting(targeting, am = auctionManager) {
     .filter(uniques);
 }
 
+const assignAdserver = (adUnitMap, adUnitPaths, matchingAdUnitCode, path) => {
+  if (path == null) return;
+  adUnitPaths[matchingAdUnitCode] = path;
+  const adserver = {
+    name: 'gam',
+    adslot: sanitizeSlotPath(path)
+  };
+  adUnitMap[matchingAdUnitCode].forEach((adUnit) => {
+    deepSetValue(adUnit, 'ortb2Imp.ext.data.adserver', Object.assign({}, adUnit.ortb2Imp?.ext?.data?.adserver, adserver));
+  });
+};
+
 export const appendGptSlots = adUnits => {
-  const { customGptSlotMatching } = _currentConfig;
-
-  if (!isGptPubadsDefined()) {
-    return;
-  }
-
   const adUnitMap = adUnits.reduce((acc, adUnit) => {
     acc[adUnit.code] = acc[adUnit.code] || [];
     acc[adUnit.code].push(adUnit);
     return acc;
   }, {});
-
   const adUnitPaths = {};
 
-  window.googletag.pubads().getSlots().forEach(slot => {
-    const matchingAdUnitCode = find(Object.keys(adUnitMap), customGptSlotMatching
-      ? customGptSlotMatching(slot)
-      : isAdUnitCodeMatchingSlot(slot));
-
-    if (matchingAdUnitCode) {
-      const path = adUnitPaths[matchingAdUnitCode] = slot.getAdUnitPath();
-      const adserver = {
-        name: 'gam',
-        adslot: sanitizeSlotPath(path)
-      };
-      adUnitMap[matchingAdUnitCode].forEach((adUnit) => {
-        deepSetValue(adUnit, 'ortb2Imp.ext.data.adserver', Object.assign({}, adUnit.ortb2Imp?.ext?.data?.adserver, adserver));
-      });
-    }
+  Object.keys(adUnitMap).forEach(code => {
+    assignAdserver(adUnitMap, adUnitPaths, code, getAdUnitPath(code));
   });
+
   return adUnitPaths;
 };
 
@@ -105,73 +139,21 @@ const sanitizeSlotPath = (path) => {
   }
 
   return path;
-}
-
-const defaultPreAuction = (adUnit, adServerAdSlot, adUnitPath) => {
-  const context = adUnit.ortb2Imp.ext.data;
-
-  // use pbadslot if supplied
-  if (context.pbadslot) {
-    return context.pbadslot;
-  }
-
-  // confirm that GPT is set up
-  if (!isGptPubadsDefined()) {
-    return;
-  }
-
-  // find all GPT slots with this name
-  var gptSlots = window.googletag.pubads().getSlots().filter(slot => slot.getAdUnitPath() === adUnitPath);
-
-  if (gptSlots.length === 0) {
-    return; // should never happen
-  }
-
-  if (gptSlots.length === 1) {
-    return adServerAdSlot;
-  }
-
-  // else the adunit code must be div id. append it.
-  return `${adServerAdSlot}#${adUnit.code}`;
-}
-
-export const appendPbAdSlot = adUnit => {
-  const context = adUnit.ortb2Imp.ext.data;
-  const { customPbAdSlot } = _currentConfig;
-
-  // use context.pbAdSlot if set (if someone set it already, it will take precedence over others)
-  if (context.pbadslot) {
-    return;
-  }
-
-  if (customPbAdSlot) {
-    context.pbadslot = customPbAdSlot(adUnit.code, deepAccess(context, 'adserver.adslot'));
-    return;
-  }
-
-  // use data attribute 'data-adslotid' if set
-  try {
-    const adUnitCodeDiv = document.getElementById(adUnit.code);
-    if (adUnitCodeDiv.dataset.adslotid) {
-      context.pbadslot = adUnitCodeDiv.dataset.adslotid;
-      return;
-    }
-  } catch (e) {}
-  // banner adUnit, use GPT adunit if defined
-  if (deepAccess(context, 'adserver.adslot')) {
-    context.pbadslot = context.adserver.adslot;
-    return;
-  }
-  context.pbadslot = adUnit.code;
-  return true;
 };
 
-function warnDeprecation(adUnit) {
-  logWarn(`pbadslot is deprecated and will soon be removed, use gpid instead`, adUnit)
-}
+const defaultPreAuction = (adUnit, adServerAdSlot, adUnitPath, pathCounts) => {
+  const targetPath = adUnitPath || adServerAdSlot;
+  if (!targetPath) return;
+
+  const count = pathCounts[targetPath] || 0;
+  if (!count) return;
+
+  return count === 1 ? adServerAdSlot : `${adServerAdSlot}#${getPlacementSuffix(adUnit)}`;
+};
 
 export const makeBidRequestsHook = (fn, adUnits, ...args) => {
   const adUnitPaths = appendGptSlots(adUnits);
+  const pathCounts = countAdpPaths();
   const { useDefaultPreAuction, customPreAuction } = _currentConfig;
   adUnits.forEach(adUnit => {
     // init the ortb2Imp if not done yet
@@ -179,28 +161,22 @@ export const makeBidRequestsHook = (fn, adUnits, ...args) => {
     adUnit.ortb2Imp.ext = adUnit.ortb2Imp.ext || {};
     adUnit.ortb2Imp.ext.data = adUnit.ortb2Imp.ext.data || {};
     const context = adUnit.ortb2Imp.ext;
-    // if neither new confs set do old stuff
-    if (!customPreAuction && !useDefaultPreAuction) {
-      warnDeprecation(adUnit);
-      const usedAdUnitCode = appendPbAdSlot(adUnit);
-      // gpid should be set to itself if already set, or to what pbadslot was (as long as it was not adUnit code)
-      if (!context.gpid && !usedAdUnitCode) {
-        context.gpid = context.data.pbadslot;
-      }
+
+    const adserverSlot = deepAccess(context, 'data.adserver.adslot');
+
+    // @todo: check if should have precedence over customPreAuction and defaultPreAuction
+    if (context.gpid) return;
+
+    let result;
+    if (customPreAuction) {
+      result = customPreAuction(adUnit, adserverSlot, adUnitPaths?.[adUnit.code]);
+    } else if (useDefaultPreAuction) {
+      result = defaultPreAuction(adUnit, adserverSlot, adUnitPaths?.[adUnit.code], pathCounts);
     } else {
-      if (context.data?.pbadslot) {
-        warnDeprecation(adUnit);
-      }
-      let adserverSlot = deepAccess(context, 'data.adserver.adslot');
-      let result;
-      if (customPreAuction) {
-        result = customPreAuction(adUnit, adserverSlot, adUnitPaths?.[adUnit.code]);
-      } else if (useDefaultPreAuction) {
-        result = defaultPreAuction(adUnit, adserverSlot, adUnitPaths?.[adUnit.code]);
-      }
-      if (result) {
-        context.gpid = context.data.pbadslot = result;
-      }
+      logWarn('Neither customPreAuction, defaultPreAuction and gpid were specified');
+    }
+    if (result) {
+      context.gpid = result;
     }
   });
   return fn.call(this, adUnits, ...args);
@@ -210,16 +186,25 @@ const setPpsConfigFromTargetingSet = (next, targetingSet) => {
   // set gpt config
   const auctionsIds = getAuctionsIdsFromTargeting(targetingSet);
   const signals = getSignalsIntersection(getSignalsArrayByAuctionsIds(auctionsIds));
-  window.googletag.setConfig && window.googletag.setConfig({pps: { taxonomies: signals }});
+  window.googletag.setConfig && window.googletag.setConfig({ pps: { taxonomies: signals } });
   next(targetingSet);
 };
+
+/**
+ * @typedef {Object} GPTPreAuctionConfig
+ * @property {boolean} [enabled] Allows turning off of module. Default value is true.
+ * @property {boolean} [useDefaultPreAuction] If true, use default behavior for determining GPID.
+ *   Defaults to true when not specified.
+ * @property {function(Object, string, string): string} [customPreAuction] Returns the GPID for an ad unit.
+ *   Receives the ad unit, its `ortb2Imp.ext.data.adserver.adslot` value, and the GPT ad unit path
+ *   for the slot matching the PBJS ad unit.
+ * @property {boolean} [mcmEnabled] Removes extra network IDs when Multiple Customer Management
+ *   is active. Default is false.
+ */
 
 const handleSetGptConfig = moduleConfig => {
   _currentConfig = pick(moduleConfig, [
     'enabled', enabled => enabled !== false,
-    'customGptSlotMatching', customGptSlotMatching =>
-      typeof customGptSlotMatching === 'function' && customGptSlotMatching,
-    'customPbAdSlot', customPbAdSlot => typeof customPbAdSlot === 'function' && customPbAdSlot,
     'customPreAuction', customPreAuction => typeof customPreAuction === 'function' && customPreAuction,
     'useDefaultPreAuction', useDefaultPreAuction => useDefaultPreAuction ?? true,
   ]);
@@ -227,14 +212,14 @@ const handleSetGptConfig = moduleConfig => {
   if (_currentConfig.enabled) {
     if (!hooksAdded) {
       getHook('makeBidRequests').before(makeBidRequestsHook);
-      getHook('targetingDone').after(setPpsConfigFromTargetingSet)
+      getHook('targetingDone').after(setPpsConfigFromTargetingSet);
       hooksAdded = true;
     }
   } else {
     logInfo(`${MODULE_NAME}: Turning off module`);
     _currentConfig = {};
-    getHook('makeBidRequests').getHooks({hook: makeBidRequestsHook}).remove();
-    getHook('targetingDone').getHooks({hook: setPpsConfigFromTargetingSet}).remove();
+    getHook('makeBidRequests').getHooks({ hook: makeBidRequestsHook }).remove();
+    getHook('targetingDone').getHooks({ hook: setPpsConfigFromTargetingSet }).remove();
     hooksAdded = false;
   }
 };
